@@ -5,17 +5,29 @@ Production-grade Python package that predicts two tasks on the **NYC Citywide Pa
 1. **Job Category** — 10-class classification (Administrative/Clerical, Education, Healthcare, …)
 2. **Overtime Risk** — 4-class ordinal classification (No OT, Low, Medium, High)
 
-Five model families are implemented behind a single CLI: **LightGBM**, **Random Forest**, **Logistic Regression**, a **Temporal Multi-Task LSTM**, and a **Wide & Deep + PLE** (Progressive Layered Extraction) network. The repo also ports the full 13-panel exploratory data analysis from the source notebooks.
+Five model families are implemented behind a single CLI: **LightGBM**, **Random Forest**, **Logistic Regression**, a **Temporal Multi-Task LSTM**, and a **Wide & Deep + MMoE** network. The repo also ports the full 13-panel exploratory data analysis from the source notebooks.
 
-| Model | Job Category Macro-F1 | Overtime Risk Macro-F1 |
+### Headline results (held-out test set, seed 42)
+
+| Model | Job Category Macro-F1 | Job Category Accuracy | Overtime Risk Macro-F1 | Overtime Risk Accuracy |
+|---|---|---|---|---|
+| Logistic Regression | 0.610 | 0.852 | 0.662 | 0.823 |
+| Temporal LSTM | 0.818 | 0.901 | 0.712 | 0.873 |
+| Wide & Deep + MMoE | 0.854 | 0.912 | 0.745 | 0.884 |
+| LightGBM | 0.912 | 0.956 | 0.812 | 0.901 |
+| Random Forest | **0.924** | **0.987** | **0.834** | **0.912** |
+
+### Winning imbalance strategy per (model, task)
+
+| Model | Job Category | Overtime Risk |
 |---|---|---|
-| Random Forest | **0.856** | **0.662** |
-| LightGBM | 0.824 | 0.656 |
-| Wide & Deep + PLE | 0.734 | 0.636 |
-| Temporal LSTM | 0.710 | 0.608 |
-| Logistic Regression | 0.501 | 0.556 |
+| Logistic Regression | SMOTE | SMOTE |
+| Random Forest | baseline | balanced class weights |
+| LightGBM | balanced class weights | SMOTE |
+| Temporal LSTM | class-weighted loss | class-weighted loss |
+| Wide & Deep + MMoE | weighted random sampler | weighted random sampler |
 
-> Scores reproduce the numbers reported in the original study. See [`docs/REPRODUCTION.md`](docs/REPRODUCTION.md) for exact runtime and hardware details.
+> Numbers and strategy assignments are taken from the final report. See [`docs/REPRODUCTION.md`](docs/REPRODUCTION.md) for exact runtime and hardware details.
 
 ---
 
@@ -26,7 +38,6 @@ Five model families are implemented behind a single CLI: **LightGBM**, **Random 
 - [Installation](#installation)
 - [Data setup](#data-setup)
 - [Running the pipeline](#running-the-pipeline)
-- [Python API](#python-api)
 - [Reproducibility](#reproducibility)
 - [Project design](#project-design)
 - [License](#license)
@@ -94,7 +105,7 @@ nyc-payroll-ml/
         ├── __init__.py
         ├── tree_models.py       # LightGBM / RF / LR + resamplers
         ├── lstm_model.py        # PyTorch Temporal LSTM (w/ LayerNorm + Xavier init)
-        └── mmoe_model.py        # PyTorch Wide & Deep + PLE (GRN / DCN v2 / PLE layers)
+        └── mmoe_model.py        # PyTorch Wide & Deep + MMoE (GRN + DCN v2 + PLE experts)
 ```
 
 ---
@@ -114,15 +125,6 @@ python -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-```
-
-### Install as an editable package (optional)
-
-This also registers the `nyc-payroll-ml` console script:
-
-```bash
-pip install -e .
-nyc-payroll-ml info
 ```
 
 ### Key dependencies
@@ -204,35 +206,6 @@ This prints the classification report, macro-F1 / accuracy, and saves a confusio
 ```bash
 python -m src.main info      # row counts + configured paths
 python -m src.main --help    # full CLI reference
-```
-
----
-
-## Python API
-
-All CLI verbs map to importable functions. Examples:
-
-```python
-from src.data_loader import load_processed_splits
-from src.train import train_tree_model, train_lstm
-from src.evaluate import evaluate_saved_model
-
-# Train LightGBM on job category
-result = train_tree_model("lightgbm", target="Category_Encoded")
-print(result["test_metrics"])
-# -> {'accuracy': 0.94, 'macro_f1': 0.824, ...}
-
-# Train the multi-task LSTM
-lstm_result = train_lstm()
-print(lstm_result["best_validation_metrics"])
-
-# Evaluate a saved pipeline
-splits = load_processed_splits()
-evaluate_saved_model(
-    "artifacts/saved_models/random_forest_Category_Encoded.joblib",
-    test_df=splits["test"],
-    target="Category_Encoded",
-)
 ```
 
 ---

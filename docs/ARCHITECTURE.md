@@ -44,23 +44,35 @@ Distribution: ~76% `No Overtime`, ~8% each for Low/Medium/High.
 
 ## Feature engineering
 
-The 29-feature matrix is produced by [`src/preprocessing.py`](../src/preprocessing.py) in this order:
+The 29-feature matrix is produced by [`src/preprocessing.py`](../src/preprocessing.py) in this order (ported 1:1 from `Data_Preprocessing/Data_processing_after_EDA.ipynb`):
 
-1. **Parse dollar strings** — strip `$` and `,` from `Base Salary`, `Regular Gross Paid`, `Total OT Paid`, `Total Other Pay`.
-2. **Parse dates** — `Agency Start Date` (`MM/DD/YYYY` → `datetime64`).
-3. **Drop negatives** — any row with a negative financial/hour value (1.75% of rows) — these represent payroll adjustments.
-4. **Annualized salary** — reconcile the four `Pay Basis` categories into a single comparable figure:
-   - `per Annum` / `Prorated Annual`: use `Base Salary`.
-   - `per Day`: multiply by 250 working days.
-   - `per Hour`: multiply by 2080, except when `Base Salary > 200` — those rows are treated as mislabeled and kept as-is.
-5. **Tenure** — `(snapshot_date − Agency Start Date)` in years; snapshot defaults to `2025-12-31`. Rows with start dates outside `[1960-01-01, snapshot]` are dropped.
-6. **Log transforms** — `log1p(x.clip(0))` for all four monetary/hour columns to handle right-skew. `Has_Regular_Hours` flag indicates salaried (0) vs hourly (1).
-7. **Categorical one-hot** — `Work Location Borough` (6 levels), `Leave Status as of June 30` (5 levels), `Pay Basis` (4 levels). Fixed vocabularies ensure the output always matches [`FEATURE_COLUMNS`](../src/config.py).
-8. **Target encoding** — string labels normalized (whitespace around `/`) then mapped to integers.
-9. **Agency aggregates** — three target/count encodings computed over the full dataset:
-   - `Agency_Frequency` (count per agency)
-   - `Agency_AvgOT_Risk` (mean of `Overtime_Risk_Encoded` per agency)
-   - `Agency_AvgCategory` (mean of `Category_Encoded` per agency)
+1. **Drop spurious `Unnamed: 0`** index carried over from prior `to_csv()`.
+2. **Drop PII** — `First Name`, `Last Name`, `Mid Init` (non-generalising, bias risk).
+3. **Drop leakage columns** — `OT Hours`, `Total OT Paid`, `Title Description`, `Payroll Number`. See rationale in the notebook markdown (OT Hours directly encodes the overtime target; Title Description was the LLM input that produced Category).
+4. **Parse dollar strings** — strip `$` and `,` from `Base Salary`, `Regular Gross Paid`, `Total Other Pay`.
+5. **Parse dates** — `Agency Start Date` (`MM/DD/YYYY` → `datetime64`).
+6. **Drop negatives** — any row with a negative financial/hour value (~1.75% of rows) — these represent payroll adjustments.
+7. **Drop rows with missing targets or categoricals** — preserves targets + core features rather than imputing them.
+8. **Median-fill remaining numeric NaNs** — `Base Salary`, `Regular Hours`, `Regular Gross Paid`, `Total Other Pay`.
+9. **Annualised salary** — reconcile the four `Pay Basis` categories:
+   - `per Annum` / `Prorated Annual`: keep `Base Salary`.
+   - `per Day`: multiply by **260** working days (52 × 5).
+   - `per Hour`: multiply by **2080** (52 × 40), except when `Base Salary > 200` — those 1,854 rows are mislabelled annual figures and stay as-is.
+10. **Tenure** — `(2025-12-31 − Agency Start Date)` in years. Invalid tenures (<0, >65 yrs, NaT) are filled with the median of the valid rows.
+11. **`Has_Regular_Hours`** — binary flag separating salaried (0) from hourly/tracked (1).
+12. **Drop constant Fiscal Year** — if only one year is present (no-op on the bi-year payload).
+13. **Log transforms** — `log1p(x.clip(0))` for `Annualized_Base_Salary`, `Regular Gross Paid`, `Total Other Pay`, and `Regular Hours`.
+14. **Rare-borough grouping** — levels below 1% consolidated into `"OTHER"` before one-hot encoding.
+15. **One-hot encode** — `Work Location Borough` (6 levels), `Leave Status as of June 30` (5 levels), `Pay Basis` (4 levels).
+16. **Agency encoding** — three numeric summaries replace the 154-level `Agency Name`:
+    - `Agency_Frequency` — `value_counts(normalize=True)` share.
+    - `Agency_AvgOT_Risk` — mean of the ordinal overtime encoding.
+    - `Agency_AvgCategory` — mean of the label-encoded category.
+17. **Target encoding** — label strings normalised (whitespace around `/`) then mapped to the integers in [`JOB_CATEGORIES`](../src/config.py) / [`OVERTIME_RISK_LEVELS`](../src/config.py).
+18. **Drop redundant columns** — `Agency Start Date`, `Base Salary`.
+19. **StandardScaler** — fit on the continuous columns only; binary/one-hot/target columns are left unscaled.
+
+Fitted state (medians, rare-borough list, agency maps, scaler params) is captured in :class:`preprocessing.PreprocessingArtifacts` for downstream inspection or to apply the same transform to new data.
 
 ## Feature set
 

@@ -14,7 +14,7 @@ from .lstm_model import (
     PayrollSequenceDataset,
     TemporalMultiTaskLSTM,
 )
-from .mmoe_model import WideDeepMMoE
+from .mmoe_model import WideDeepMMoE, WideDeepPLE
 
 __all__ = [
     "build_tree_pipeline",
@@ -23,4 +23,5 @@ __all__ = [
     "PayrollSequenceDataset",
     "TemporalMultiTaskLSTM",
     "WideDeepMMoE",
+    "WideDeepPLE",
 ]

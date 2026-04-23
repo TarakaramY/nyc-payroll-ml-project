@@ -148,6 +148,20 @@ def cmd_evaluate(args: argparse.Namespace) -> None:
     logger.info("Evaluation metrics: %s", result["metrics"])
 
 
+def cmd_eda(args: argparse.Namespace) -> None:
+    """Run the 13 EDA analyses from ``EDA_Model_Strategy.ipynb``."""
+    from .eda import run_full_eda
+
+    ensure_directories()
+    set_seed(RANDOM_STATE)
+    df = load_raw_dataset(args.raw_path)
+    if args.sample and args.sample < len(df):
+        df = df.sample(args.sample, random_state=RANDOM_STATE)
+        logger.info("Sampled %d rows for EDA", args.sample)
+    report = run_full_eda(df)
+    logger.info("EDA wrote %d artifacts to %s", len(report.artifacts), report.output_dir)
+
+
 def cmd_info(args: argparse.Namespace) -> None:
     """Print a quick sanity report — dataset sizes and configured paths."""
     ensure_directories()
@@ -208,6 +222,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_info = sub.add_parser("info", help="Print pipeline state / paths")
     p_info.set_defaults(func=cmd_info)
+
+    p_eda = sub.add_parser("eda", help="Run all EDA analyses and write plots/CSVs")
+    p_eda.add_argument("--raw-path", type=Path, default=None,
+                       help="Override the raw CSV path used for EDA")
+    p_eda.add_argument("--sample", type=int, default=None,
+                       help="Optional row sample (rows) — speeds up smoke tests")
+    p_eda.set_defaults(func=cmd_eda)
 
     return parser
 

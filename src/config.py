@@ -231,21 +231,41 @@ LSTM_CONFIG: Dict[str, object] = {
 
 MMOE_CONFIG: Dict[str, object] = {
     # Values below match the WideDeep_MMoE_Training.ipynb CONFIG cell.
-    # The reference implementation in src/models/mmoe_model.py uses a
-    # single shared expert pool of size ``num_experts``; the source
-    # notebook additionally trains 2 task-specific experts per task.
-    "num_experts": 4,           # shared experts; notebook also uses +2 per task
-    "expert_hidden": [192, 192],
-    "tower_hidden": [192],
-    "wide_dropout": 0.20,
-    "deep_dropout": 0.20,
+    # Used by src.models.mmoe_model.WideDeepPLE (and its backwards-compat
+    # alias WideDeepMMoE).
+    "deep_layers": [512, 256, 128],
+    "cross_layers": 3,
+    "num_shared_experts": 4,
+    "num_task_experts": 2,
+    "num_ple_layers": 2,
+    "expert_hidden": 192,
+    "tower_hidden": 192,
+    "dropout": 0.20,
+    "gate_temperature": 1.0,
+    # Focal loss + label smoothing
+    "focal_gamma": 1.0,
+    "label_smoothing": 0.05,
+    "class_weight_cap": 5.0,
+    # Weighted random sampler (replaces SMOTE for deep nets)
+    "sampler_power": 0.5,
+    "sampler_epoch_mult": 1.0,
+    # Training
     "batch_size": 4096,
     "epochs": 100,              # early-stopped around epoch ~46 in the notebook
+    "patience": 20,
+    "min_delta": 1e-4,
     "learning_rate": 5e-4,
-    "weight_decay": 1e-4,
+    "weight_decay": 2e-4,
     "gradient_clip": 1.0,
+    "warmup_epochs": 3,
     "task_weight_category": 1.0,
     "task_weight_overtime": 1.0,
+    # Split ratios (70/10/20 stratified as in the notebook)
+    "train_size": 0.70,
+    "val_size": 0.10,
+    "test_size": 0.20,
+    # AMP (auto-disabled when CUDA is unavailable)
+    "use_amp": True,
 }
 
 

@@ -305,6 +305,13 @@ def train_lstm(
         train_df = splits["train"] if train_df is None else train_df
         test_df = splits["test"] if test_df is None else test_df
 
+    # Notebook sorts by Fiscal Year before building sequences to get
+    # a coarse temporal ordering.
+    if "Fiscal Year" in train_df.columns:
+        train_df = train_df.sort_values("Fiscal Year").reset_index(drop=True)
+    if "Fiscal Year" in test_df.columns:
+        test_df = test_df.sort_values("Fiscal Year").reset_index(drop=True)
+
     seq_len = int(cfg["sequence_length"])
     X_train, y_cat_train, y_ot_train = build_sequences(train_df, sequence_length=seq_len)
     X_val, y_cat_val, y_ot_val = build_sequences(test_df, sequence_length=seq_len)
@@ -398,18 +405,85 @@ def train_lstm(
     }
 
 
+def _build_focal_loss(
+    class_weights: "np.ndarray",
+    gamma: float,
+    label_smoothing: float,
+    device: "torch.device",
+):
+    """Create a focal-loss-with-label-smoothing criterion.
+
+    Uses the standard focal-loss formulation ``FL = (1-p_t)^γ · CE`` combined
+    with label smoothing inside ``nn.CrossEntropyLoss``. Class weights are
+    capped before being passed in (the notebook caps them at 5.0).
+    """
+    import torch
+
+    weight_tensor = torch.as_tensor(class_weights, dtype=torch.float32, device=device)
+
+    class _FocalCE(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ce = torch.nn.CrossEntropyLoss(
+                weight=weight_tensor,
+                label_smoothing=label_smoothing,
+                reduction="none",
+            )
+            self.gamma = gamma
+
+        def forward(self, logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+            ce = self.ce(logits, target)
+            pt = torch.softmax(logits, dim=-1).gather(1, target.unsqueeze(1)).squeeze(1)
+            focal = (1.0 - pt).clamp(min=1e-6).pow(self.gamma) * ce
+            return focal.mean()
+
+    return _FocalCE().to(device)
+
+
+def _build_weighted_sampler(
+    y_labels: "np.ndarray",
+    num_classes: int,
+    power: float,
+    epoch_mult: float,
+):
+    """Return a :class:`WeightedRandomSampler` balancing rare classes per mini-batch."""
+    import torch
+    from torch.utils.data import WeightedRandomSampler
+
+    counts = np.bincount(y_labels, minlength=num_classes).astype(np.float64)
+    class_w = 1.0 / np.power(counts + 1e-6, power)
+    class_w = class_w / class_w.sum() * num_classes
+    sample_w = class_w[y_labels]
+    num_samples = int(len(y_labels) * epoch_mult)
+    return WeightedRandomSampler(
+        weights=torch.as_tensor(sample_w, dtype=torch.float64),
+        num_samples=num_samples,
+        replacement=True,
+    ), class_w
+
+
 def train_mmoe(
     train_df: Optional[pd.DataFrame] = None,
     test_df: Optional[pd.DataFrame] = None,
+    val_df: Optional[pd.DataFrame] = None,
     config: Optional[Dict[str, object]] = None,
-    checkpoint_name: str = "best_widedeep_mmoe.pt",
+    checkpoint_name: str = "best_widedeep_ple.pt",
 ) -> Dict[str, object]:
-    """Train the Wide & Deep + MMoE model.
+    """Train the Wide & Deep + PLE model from the MMoE notebook.
+
+    Implements the notebook's recipe:
+
+    - Train a WeightedRandomSampler-balanced DataLoader (``power=0.5``).
+    - Focal loss with label smoothing and capped class weights.
+    - AdamW + gradient clipping; early stopping on joint macro-F1.
+    - Mixed-precision (AMP) automatically enabled on CUDA devices.
 
     Parameters
     ----------
-    train_df, test_df:
-        Optional overrides; defaults read the persisted splits.
+    train_df, val_df, test_df:
+        Optional overrides. By default this uses an 80/20 split of the
+        persisted train/test CSVs and carves a ``val_size`` slice out of
+        ``train_df`` for early stopping.
     config:
         Optional overrides merged over :data:`MMOE_CONFIG`.
     checkpoint_name:
@@ -420,6 +494,8 @@ def train_mmoe(
     dict
         Best validation metrics and the path to the saved weights.
     """
+    import contextlib
+
     import torch
     from torch.utils.data import DataLoader, TensorDataset
 
@@ -435,63 +511,121 @@ def train_mmoe(
         train_df = splits["train"] if train_df is None else train_df
         test_df = splits["test"] if test_df is None else test_df
 
-    X_train = torch.as_tensor(train_df[FEATURE_COLUMNS].to_numpy(np.float32))
-    y_cat_train = torch.as_tensor(train_df[TARGET_JOB_CATEGORY].to_numpy(np.int64))
-    y_ot_train = torch.as_tensor(train_df[TARGET_OVERTIME_RISK].to_numpy(np.int64))
-    X_val = torch.as_tensor(test_df[FEATURE_COLUMNS].to_numpy(np.float32))
-    y_cat_val = torch.as_tensor(test_df[TARGET_JOB_CATEGORY].to_numpy(np.int64))
-    y_ot_val = torch.as_tensor(test_df[TARGET_OVERTIME_RISK].to_numpy(np.int64))
+    # Carve a val slice out of train_df for early stopping (matches notebook's 70/10/20).
+    if val_df is None:
+        val_size_of_train = float(cfg["val_size"]) / (1.0 - float(cfg["test_size"]))
+        train_df, val_df = train_test_split(
+            train_df,
+            test_size=val_size_of_train,
+            random_state=RANDOM_STATE,
+            stratify=train_df[TARGET_JOB_CATEGORY],
+        )
+        train_df = train_df.reset_index(drop=True)
+        val_df = val_df.reset_index(drop=True)
 
-    train_ds = TensorDataset(X_train, y_cat_train, y_ot_train)
-    val_ds = TensorDataset(X_val, y_cat_val, y_ot_val)
+    X_train = train_df[FEATURE_COLUMNS].to_numpy(np.float32)
+    y_cat_train = train_df[TARGET_JOB_CATEGORY].to_numpy(np.int64)
+    y_ot_train = train_df[TARGET_OVERTIME_RISK].to_numpy(np.int64)
+    X_val = val_df[FEATURE_COLUMNS].to_numpy(np.float32)
+    y_cat_val = val_df[TARGET_JOB_CATEGORY].to_numpy(np.int64)
+    y_ot_val = val_df[TARGET_OVERTIME_RISK].to_numpy(np.int64)
 
+    train_ds = TensorDataset(
+        torch.as_tensor(X_train), torch.as_tensor(y_cat_train), torch.as_tensor(y_ot_train)
+    )
+    val_ds = TensorDataset(
+        torch.as_tensor(X_val), torch.as_tensor(y_cat_val), torch.as_tensor(y_ot_val)
+    )
+
+    # Weighted sampler balances rare-class draws per mini-batch.
+    sampler, _ = _build_weighted_sampler(
+        y_cat_train,
+        num_classes=10,
+        power=float(cfg["sampler_power"]),
+        epoch_mult=float(cfg["sampler_epoch_mult"]),
+    )
     batch_size = int(cfg["batch_size"])
     device = get_torch_device()
     pin = device.type == "cuda"
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, pin_memory=pin)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, pin_memory=pin)
-
-    model = WideDeepMMoE(num_features=len(FEATURE_COLUMNS)).to(device)
-
-    cat_weights = torch.as_tensor(
-        compute_class_weights(y_cat_train.numpy(), num_classes=10), device=device
+    train_loader = DataLoader(
+        train_ds, batch_size=batch_size, sampler=sampler, pin_memory=pin, num_workers=0
     )
-    ot_weights = torch.as_tensor(
-        compute_class_weights(y_ot_train.numpy(), num_classes=4), device=device
+    val_loader = DataLoader(
+        val_ds, batch_size=batch_size, shuffle=False, pin_memory=pin, num_workers=0
     )
-    criterion_cat = torch.nn.CrossEntropyLoss(weight=cat_weights)
-    criterion_ot = torch.nn.CrossEntropyLoss(weight=ot_weights)
+
+    model = WideDeepMMoE().to(device)  # alias → WideDeepPLE with MMOE_CONFIG defaults
+
+    cap = float(cfg["class_weight_cap"])
+    cat_weights = np.clip(compute_class_weights(y_cat_train, num_classes=10), None, cap)
+    ot_weights = np.clip(compute_class_weights(y_ot_train, num_classes=4), None, cap)
+
+    criterion_cat = _build_focal_loss(
+        cat_weights,
+        gamma=float(cfg["focal_gamma"]),
+        label_smoothing=float(cfg["label_smoothing"]),
+        device=device,
+    )
+    criterion_ot = _build_focal_loss(
+        ot_weights,
+        gamma=float(cfg["focal_gamma"]),
+        label_smoothing=float(cfg["label_smoothing"]),
+        device=device,
+    )
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=float(cfg["learning_rate"]),
         weight_decay=float(cfg["weight_decay"]),
     )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=int(cfg.get("scheduler_T_max", cfg["epochs"]))
+    )
+
+    use_amp = bool(cfg.get("use_amp", True)) and device.type == "cuda"
+    scaler = torch.amp.GradScaler("cuda") if use_amp else None
 
     best_score = -np.inf
     best_metrics: Dict[str, float] = {}
+    epochs_no_improve = 0
+    patience = int(cfg["patience"])
+    min_delta = float(cfg["min_delta"])
     alpha = float(cfg["task_weight_category"])
     beta = float(cfg["task_weight_overtime"])
     grad_clip = float(cfg["gradient_clip"])
     checkpoint_path = PATHS.checkpoints_dir / checkpoint_name
 
     for epoch in range(1, int(cfg["epochs"]) + 1):
-        train_loss = _train_one_epoch(
-            model,
-            train_loader,
-            optimizer,
-            criterion_cat,
-            criterion_ot,
-            alpha,
-            beta,
-            device,
-            grad_clip,
-        )
+        model.train()
+        running_loss = 0.0
+        n_samples = 0
+        for batch in train_loader:
+            x, y_cat, y_ot = [t.to(device, non_blocking=True) for t in batch]
+            optimizer.zero_grad()
+            amp_ctx = torch.amp.autocast("cuda") if use_amp else contextlib.nullcontext()
+            with amp_ctx:
+                out_cat, out_ot = model(x)
+                loss = alpha * criterion_cat(out_cat, y_cat) + beta * criterion_ot(out_ot, y_ot)
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                optimizer.step()
+            running_loss += loss.item() * x.size(0)
+            n_samples += x.size(0)
+        scheduler.step()
+        train_loss = running_loss / max(n_samples, 1)
+
         val_metrics = _evaluate_loader(model, val_loader, device)
         joint_f1 = 0.5 * (val_metrics["category_macro_f1"] + val_metrics["overtime_macro_f1"])
 
         logger.info(
-            "MMoE epoch %03d | train_loss=%.4f | cat F1=%.4f | ot F1=%.4f | joint=%.4f",
+            "PLE  epoch %03d | train_loss=%.4f | cat F1=%.4f | ot F1=%.4f | joint=%.4f",
             epoch,
             train_loss,
             val_metrics["category_macro_f1"],
@@ -499,10 +633,16 @@ def train_mmoe(
             joint_f1,
         )
 
-        if joint_f1 > best_score:
+        if joint_f1 > best_score + min_delta:
             best_score = joint_f1
             best_metrics = {**val_metrics, "epoch": epoch, "joint_macro_f1": joint_f1}
             torch.save(model.state_dict(), checkpoint_path)
+            epochs_no_improve = 0
+        else:
+            epochs_no_improve += 1
+            if epochs_no_improve >= patience:
+                logger.info("Early stopping at epoch %d", epoch)
+                break
 
     return {
         "checkpoint_path": str(checkpoint_path),

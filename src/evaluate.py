@@ -249,6 +249,233 @@ def explain_tree_model(
     return output_path
 
 
+def plot_per_class_f1(
+    y_true: Sequence[int],
+    y_pred: Sequence[int],
+    class_names: Sequence[str],
+    title: str = "Per-class F1",
+    output_path: Optional[Path] = None,
+) -> Path:
+    """Horizontal bar chart of per-class F1 — macro-F1 hides class-level issues.
+
+    Parameters
+    ----------
+    y_true, y_pred:
+        Integer label sequences.
+    class_names:
+        Names of length ``num_classes``.
+    title, output_path:
+        Plot title and optional override for the output PNG path.
+
+    Returns
+    -------
+    pathlib.Path
+        Location of the saved PNG.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+
+    ensure_directories()
+    labels = sorted(set(np.asarray(y_true).tolist()) | set(np.asarray(y_pred).tolist()))
+    f1_per = f1_score(y_true, y_pred, labels=labels, average=None, zero_division=0)
+    names = [class_names[i] if i < len(class_names) else str(i) for i in labels]
+
+    fig, ax = plt.subplots(figsize=(10, max(4, 0.4 * len(labels))))
+    bars = ax.barh(names, f1_per, color=sns.color_palette("viridis", len(labels)))
+    ax.set_xlim(0, 1)
+    ax.set_xlabel("F1 score")
+    ax.set_title(title, fontweight="bold")
+    for b, v in zip(bars, f1_per):
+        ax.text(v + 0.01, b.get_y() + b.get_height() / 2, f"{v:.3f}", va="center", fontsize=9)
+    ax.invert_yaxis()
+    plt.tight_layout()
+
+    if output_path is None:
+        slug = title.lower().replace(" ", "_").replace("/", "_")
+        output_path = PATHS.plots_dir / f"{slug}.png"
+    fig.savefig(output_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    logger.info("Per-class F1 saved to %s", output_path)
+    return output_path
+
+
+def plot_one_vs_rest_roc(
+    fitted_pipeline,
+    X_test: pd.DataFrame,
+    y_test: Sequence[int],
+    class_names: Sequence[str],
+    title: str = "One-vs-Rest ROC",
+    output_path: Optional[Path] = None,
+) -> Path:
+    """One-vs-Rest ROC curves + macro-AUC annotation.
+
+    Uses ``predict_proba`` on the fitted pipeline. Raises ``AttributeError``
+    if the underlying classifier does not expose probability estimates.
+
+    Parameters
+    ----------
+    fitted_pipeline:
+        Any sklearn-compatible fitted estimator with ``predict_proba``.
+    X_test, y_test:
+        Test features and labels.
+    class_names:
+        Ordered class-name list (must align with integer encoding).
+    title, output_path:
+        Plot title and optional override for the output PNG.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the saved PNG.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+    from sklearn.metrics import auc, roc_curve
+    from sklearn.preprocessing import label_binarize
+
+    ensure_directories()
+    classes = sorted(set(np.asarray(y_test).tolist()))
+    y_bin = label_binarize(y_test, classes=classes)
+    y_proba = fitted_pipeline.predict_proba(X_test)
+
+    fig, ax = plt.subplots(figsize=(9, 7))
+    palette = sns.color_palette("tab10", len(classes))
+    aucs = []
+    for i, cls in enumerate(classes):
+        fpr, tpr, _ = roc_curve(y_bin[:, i], y_proba[:, i])
+        auc_i = auc(fpr, tpr)
+        aucs.append(auc_i)
+        name = class_names[cls] if cls < len(class_names) else f"class {cls}"
+        ax.plot(fpr, tpr, color=palette[i], linewidth=1.8, label=f"{name} (AUC={auc_i:.3f})")
+
+    ax.plot([0, 1], [0, 1], "k--", alpha=0.5)
+    macro_auc = float(np.mean(aucs))
+    ax.set_xlabel("False Positive Rate")
+    ax.set_ylabel("True Positive Rate")
+    ax.set_title(f"{title} (macro AUC={macro_auc:.3f})", fontweight="bold")
+    ax.legend(fontsize=7, loc="lower right")
+    plt.tight_layout()
+
+    if output_path is None:
+        slug = title.lower().replace(" ", "_").replace("/", "_")
+        output_path = PATHS.plots_dir / f"{slug}.png"
+    fig.savefig(output_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    logger.info("OvR ROC saved to %s (macro AUC=%.3f)", output_path, macro_auc)
+    return output_path
+
+
+def plot_cv_train_val_gap(
+    cv_results: Dict[str, np.ndarray],
+    param_x: str,
+    param_y: str,
+    title: str = "CV Train-Val Gap",
+    output_path: Optional[Path] = None,
+) -> Path:
+    """Heatmap of the (train − val) macro-F1 gap across two GridSearch params.
+
+    Parameters
+    ----------
+    cv_results:
+        ``GridSearchCV.cv_results_`` dict (needs ``mean_train_score`` and
+        ``mean_test_score``, so the grid must have been fit with
+        ``return_train_score=True``).
+    param_x, param_y:
+        Parameter names (as used in the grid — no ``classifier__`` prefix
+        stripping is done). The heatmap sweeps ``param_x`` along the columns
+        and ``param_y`` along the rows.
+    title, output_path:
+        Plot title and optional override for the output PNG.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the saved PNG.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+
+    ensure_directories()
+    res = pd.DataFrame(cv_results)
+    res["gap"] = res["mean_train_score"] - res["mean_test_score"]
+
+    px, py = f"param_{param_x}", f"param_{param_y}"
+    if px not in res.columns or py not in res.columns:
+        raise KeyError(f"GridSearchCV results do not contain both {px} and {py}")
+
+    pivot = res.pivot_table(index=py, columns=px, values="gap", aggfunc="mean")
+    fig, ax = plt.subplots(figsize=(8, 5))
+    sns.heatmap(pivot, annot=True, fmt=".4f", cmap="Reds", ax=ax, cbar_kws={"label": "Train − Val F1"})
+    ax.set_title(title, fontweight="bold")
+    plt.tight_layout()
+
+    if output_path is None:
+        slug = title.lower().replace(" ", "_").replace("/", "_")
+        output_path = PATHS.plots_dir / f"{slug}.png"
+    fig.savefig(output_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    logger.info("CV gap heatmap saved to %s", output_path)
+    return output_path
+
+
+def plot_performance_progression(
+    stages: Dict[str, float],
+    title: str = "Performance Progression",
+    output_path: Optional[Path] = None,
+) -> Path:
+    """Bar chart showing Baseline → Winning strategy → Tuned → Test macro-F1.
+
+    Parameters
+    ----------
+    stages:
+        Ordered dict mapping stage name to macro-F1.
+    title, output_path:
+        Plot title and optional override for the output PNG.
+
+    Returns
+    -------
+    pathlib.Path
+        Path to the saved PNG.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    ensure_directories()
+    fig, ax = plt.subplots(figsize=(8, 5))
+    names = list(stages.keys())
+    values = list(stages.values())
+    palette = ["#c6c6c6", "#1f77b4", "#2ca02c", "#d62728"][: len(stages)]
+    bars = ax.bar(range(len(names)), values, color=palette)
+    ax.set_xticks(range(len(names)))
+    ax.set_xticklabels(names, rotation=15, ha="right", fontsize=9)
+    ax.set_ylim(0, max(max(values) * 1.25, 0.1))
+    ax.set_ylabel("Macro F1")
+    ax.set_title(title, fontweight="bold")
+    for b, v in zip(bars, values):
+        ax.text(b.get_x() + b.get_width() / 2, v + 0.01, f"{v:.3f}", ha="center", fontsize=10)
+    ax.grid(True, alpha=0.3, axis="y")
+    plt.tight_layout()
+
+    if output_path is None:
+        slug = title.lower().replace(" ", "_").replace("/", "_")
+        output_path = PATHS.plots_dir / f"{slug}.png"
+    fig.savefig(output_path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    logger.info("Progression plot saved to %s", output_path)
+    return output_path
+
+
 def evaluate_saved_model(
     model_path: Path,
     test_df: pd.DataFrame,

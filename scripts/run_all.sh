@@ -9,6 +9,9 @@ cd "$(dirname "$0")/.."
 echo "=== Sanity check ==="
 python -m src.main info
 
+echo "=== Exploratory Data Analysis ==="
+python -m src.main eda
+
 echo "=== Tree-based + linear pipelines ==="
 for model in lightgbm random_forest logistic_regression; do
   python -m src.main train --model "$model" --target both

@@ -92,31 +92,54 @@ class TemporalMultiTaskLSTM(nn.Module):
         num_overtime_classes: int = 4,
     ) -> None:
         super().__init__()
+
+        # ── Feature projection ───────────────────────────────
         self.projection = nn.Sequential(
             nn.Linear(num_features, projection_dim),
             nn.BatchNorm1d(projection_dim),
             nn.ReLU(),
             nn.Dropout(dropout),
         )
+
+        # ── Stacked LSTM ─────────────────────────────────────
         self.lstm = nn.LSTM(
             input_size=projection_dim,
             hidden_size=hidden_size,
             num_layers=num_layers,
             batch_first=True,
             dropout=dropout if num_layers > 1 else 0.0,
+            bidirectional=False,
         )
+
+        # ── Shared-representation regularisation ─────────────
+        # (dropout on hidden state + layer-norm stabilise deep LSTM stacks)
+        self.hidden_dropout = nn.Dropout(dropout)
+        self.layer_norm = nn.LayerNorm(hidden_size)
+
+        # ── Task heads (dropout is halved inside heads per the source notebook)
+        head_dropout = dropout * 0.5
         self.category_head = nn.Sequential(
-            nn.Linear(hidden_size, 64),
+            nn.Linear(hidden_size, hidden_size // 2),
             nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(64, num_category_classes),
+            nn.Dropout(head_dropout),
+            nn.Linear(hidden_size // 2, num_category_classes),
         )
         self.overtime_head = nn.Sequential(
-            nn.Linear(hidden_size, 64),
+            nn.Linear(hidden_size, hidden_size // 2),
             nn.ReLU(),
-            nn.Dropout(dropout),
-            nn.Linear(64, num_overtime_classes),
+            nn.Dropout(head_dropout),
+            nn.Linear(hidden_size // 2, num_overtime_classes),
         )
+
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        """Xavier-uniform init for 2D+ weights, zero bias — matches the notebook."""
+        for name, param in self.named_parameters():
+            if "weight" in name and param.dim() >= 2:
+                nn.init.xavier_uniform_(param)
+            elif "bias" in name:
+                nn.init.zeros_(param)
 
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """Run a forward pass.
@@ -133,11 +156,14 @@ class TemporalMultiTaskLSTM(nn.Module):
             ``(batch, num_overtime_classes)``.
         """
         batch, seq_len, feat = x.shape
-        # BatchNorm1d expects (N, C) so flatten time into batch for projection
+
+        # BatchNorm1d expects (N, C) — flatten time into batch for projection
         projected = self.projection(x.reshape(batch * seq_len, feat))
         projected = projected.reshape(batch, seq_len, -1)
 
         _, (hidden, _) = self.lstm(projected)
-        last_hidden = hidden[-1]  # (batch, hidden_size)
+        shared = hidden[-1]                       # (batch, hidden_size)
+        shared = self.hidden_dropout(shared)
+        shared = self.layer_norm(shared)
 
-        return self.category_head(last_hidden), self.overtime_head(last_hidden)
+        return self.category_head(shared), self.overtime_head(shared)

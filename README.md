@@ -5,13 +5,13 @@ Production-grade Python package that predicts two tasks on the **NYC Citywide Pa
 1. **Job Category** — 10-class classification (Administrative/Clerical, Education, Healthcare, …)
 2. **Overtime Risk** — 4-class ordinal classification (No OT, Low, Medium, High)
 
-Five model families are implemented behind a single CLI: **LightGBM**, **Random Forest**, **Logistic Regression**, a **Temporal Multi-Task LSTM**, and a **Wide & Deep + MMoE** network.
+Five model families are implemented behind a single CLI: **LightGBM**, **Random Forest**, **Logistic Regression**, a **Temporal Multi-Task LSTM**, and a **Wide & Deep + PLE** (Progressive Layered Extraction) network. The repo also ports the full 13-panel exploratory data analysis from the source notebooks.
 
 | Model | Job Category Macro-F1 | Overtime Risk Macro-F1 |
 |---|---|---|
 | Random Forest | **0.856** | **0.662** |
 | LightGBM | 0.824 | 0.656 |
-| Wide & Deep + MMoE | 0.734 | 0.636 |
+| Wide & Deep + PLE | 0.734 | 0.636 |
 | Temporal LSTM | 0.710 | 0.608 |
 | Logistic Regression | 0.501 | 0.556 |
 
@@ -26,6 +26,7 @@ Five model families are implemented behind a single CLI: **LightGBM**, **Random 
 - [Installation](#installation)
 - [Data setup](#data-setup)
 - [Running the pipeline](#running-the-pipeline)
+- [Exploratory data analysis](#exploratory-data-analysis)
 - [Python API](#python-api)
 - [Reproducibility](#reproducibility)
 - [Project design](#project-design)
@@ -85,15 +86,16 @@ nyc-payroll-ml/
     ├── config.py                # paths, feature lists, hyperparameter grids
     ├── utils.py                 # logging, seeding, timing, device selection
     ├── data_loader.py           # CSV loading, splits, sliding windows
-    ├── preprocessing.py         # raw -> 29-feature matrix
-    ├── train.py                 # training orchestrators
-    ├── evaluate.py              # metrics + SHAP
+    ├── preprocessing.py         # raw -> 29-feature matrix (PII/leakage/OHE/scaling)
+    ├── eda.py                   # 13 EDA analyses from EDA_Model_Strategy.ipynb
+    ├── train.py                 # training orchestrators (tree, LSTM, PLE)
+    ├── evaluate.py              # metrics, CM, SHAP, OvR ROC, per-class F1, progression
     ├── main.py                  # CLI entry point (`python -m src.main`)
     └── models/
         ├── __init__.py
         ├── tree_models.py       # LightGBM / RF / LR + resamplers
-        ├── lstm_model.py        # PyTorch Temporal LSTM
-        └── mmoe_model.py        # PyTorch Wide & Deep + MMoE
+        ├── lstm_model.py        # PyTorch Temporal LSTM (w/ LayerNorm + Xavier init)
+        └── mmoe_model.py        # PyTorch Wide & Deep + PLE (GRN / DCN v2 / PLE layers)
 ```
 
 ---
@@ -199,6 +201,56 @@ This prints the classification report, macro-F1 / accuracy, and saves a confusio
 ```bash
 python -m src.main info      # row counts + configured paths
 python -m src.main --help    # full CLI reference
+```
+
+### 6. Run the exploratory data analysis
+
+```bash
+python -m src.main eda                          # on the raw CSV
+python -m src.main eda --sample 50000           # subsample for a quick run
+python -m src.main eda --raw-path path/to.csv   # point at a different CSV
+```
+
+This ports all 13 analyses from ``Data_Preprocessing/EDA_Model_Strategy.ipynb`` and writes 17 artifacts (PNGs + CSVs) under ``artifacts/plots/eda/``. See the [Exploratory data analysis](#exploratory-data-analysis) section below.
+
+---
+
+## Exploratory data analysis
+
+The ``src.eda`` module ports every analysis from the source notebooks as a standalone function, so they can be re-run from Python or regenerated together via the ``eda`` CLI verb. The analyses, in the order they run:
+
+| # | Analysis | Artifact |
+|---|---|---|
+| 1 | Schema + per-column null/unique audit | ``schema.csv`` |
+| 2 | Missing-value bar chart | ``missing_values.png`` + ``missing_values.csv`` |
+| 3 | Duplicate-row count | (logged) |
+| 4 | Negative-value audit for the 6 payroll columns | ``negative_value_audit.csv`` |
+| 5 | IQR outlier counts + boxplot grid | ``outlier_boxplots.png`` + ``outlier_report.csv`` |
+| 6 | Class imbalance for Category + Overtime_Risk | ``class_imbalance.png`` + ``.csv`` |
+| 7 | Raw vs log-transformed histograms | ``numeric_distributions_raw_vs_log.png`` |
+| 8 | Regular Hours distribution (zero-inflation) | ``regular_hours_distribution.png`` |
+| 9 | Pay Basis analysis | ``pay_basis_distribution.png`` + ``.csv`` |
+| 10 | Borough count + mean OT per borough | ``borough_report.png`` |
+| 11 | Top-15 agencies by count and by OT spend | ``top_agencies.png`` |
+| 12 | Pearson correlation heatmap | ``feature_correlation_heatmap.png`` |
+| 13 | Overtime Risk vs. 3 key features (boxplots) | ``overtime_risk_vs_features.png`` |
+| 14 | Median salary per job category | ``category_vs_salary.png`` |
+| 15 | Overtime distribution within categories (stacked %) | ``overtime_by_category.png`` |
+| 16 | Leave Status — count + mean OT | ``leave_status_report.png`` |
+| 17 | Tenure distribution + salary-by-bucket | ``tenure_report.png`` |
+| 18 | Fiscal Year temporal trend (when > 1 year) | ``fiscal_year_trend.png`` |
+
+A master ``eda_summary.csv`` lists every file written.
+
+Each analysis is also importable on its own if you prefer to run one at a time::
+
+```python
+from src.data_loader import load_raw_dataset
+from src.eda import feature_correlation_heatmap, class_imbalance_report
+
+df = load_raw_dataset()
+class_imbalance_report(df)
+feature_correlation_heatmap(df)
 ```
 
 ---

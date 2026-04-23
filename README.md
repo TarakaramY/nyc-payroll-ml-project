@@ -37,8 +37,8 @@ Five model families are implemented behind a single CLI: **LightGBM**, **Random 
 
 ```bash
 # 1. clone + enter
-git clone <your-fork-url> nyc-payroll-ml
-cd nyc-payroll-ml
+git clone git@github.com:TarakaramY/nyc-payroll-ml-project.git
+cd nyc-payroll-ml-project
 
 # 2. create a virtual environment and install
 python -m venv .venv

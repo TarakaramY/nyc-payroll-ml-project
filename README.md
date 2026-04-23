@@ -27,12 +27,19 @@ Five model families are implemented behind a single CLI: **LightGBM**, **Random 
 | Temporal LSTM | class-weighted loss | class-weighted loss |
 | Wide & Deep + MMoE | weighted random sampler | weighted random sampler |
 
-> Numbers and strategy assignments are taken from the final report. See [`docs/REPRODUCTION.md`](docs/REPRODUCTION.md) for exact runtime and hardware details.
+---
+
+## End-to-end pipeline
+
+![End-to-end pipeline: raw CSV → cleaning → feature engineering → stratified 80/20 split → classical & deep-learning branches → held-out test set → SHAP explanations](docs/images/pipeline.png)
+
+Raw records are deterministically cleaned, engineered into 29 features, and split stratified by Job Category. The classical branch (LR/RF/LightGBM) runs a 4-strategy imbalance selection followed by 5-fold `GridSearchCV`; the deep branch (LSTM, MMoE) uses 2 imbalance strategies with early stopping. Both branches consume an identical input matrix and are evaluated on the same held-out test set, then explained with SHAP.
 
 ---
 
 ## Table of contents
 
+- [End-to-end pipeline](#end-to-end-pipeline)
 - [Quick start](#quick-start)
 - [Repository layout](#repository-layout)
 - [Installation](#installation)

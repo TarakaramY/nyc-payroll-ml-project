@@ -149,26 +149,52 @@ A sliding window of length 5 over the row-ordered training DataFrame. Each windo
 
 ## Wide & Deep + MMoE
 
-File: [`src/models/mmoe_model.py`](../src/models/mmoe_model.py). ~92k parameters.
+File: [`src/models/mmoe_model.py`](../src/models/mmoe_model.py). The source notebook uses a shared-plus-task-specific expert layout rather than the classic "shared experts only" MMoE.
 
 ```
-Input (batch, 29)
+Input (batch, 29)  →  BatchNorm1d(29)       # no embedding layer — numeric features only
    │
-   ├── Wide branch:  Dropout → Linear(29 → C)           for each task
+   ├── Wide branch:  Dropout(0.2) → Linear(29 → C)            for each task
    │
    └── Deep branch:
-         Shared trunk:  MLP(29 → 128 → 64)
+         Experts:
+           •  4 SHARED experts:        each MLP(29 → 192 → 192)
+           •  2 task-A experts:        each MLP(29 → 192 → 192)
+           •  2 task-B experts:        each MLP(29 → 192 → 192)
            │
-           ├── Experts (K=4):  each MLP(64 → 128 → 64)  → stacked (batch, K, 64)
+         Gate_A = softmax(Linear(29 → 4 shared + 2 taskA))
+                       → Σ_k gate_k · expert_k = combined_A ∈ R^192
+         Gate_B = softmax(Linear(29 → 4 shared + 2 taskB))
+                       → Σ_k gate_k · expert_k = combined_B ∈ R^192
            │
-           ├── Gate_A = softmax(Linear(64 → K))          →  Σ_k gate_k · expert_k = combined_A
-           ├── Gate_B = softmax(Linear(64 → K))          →  Σ_k gate_k · expert_k = combined_B
-           │
-           ├── Tower_A:  MLP(64 → 64 → 32)  →  Linear(32 → 10)  →  + wide_A  →  logits_A
-           └── Tower_B:  MLP(64 → 64 → 32)  →  Linear(32 →  4)  →  + wide_B  →  logits_B
+         Tower_A:  MLP(192 → 192) → Linear(192 → 10) → + wide_A → logits_A
+         Tower_B:  MLP(192 → 192) → Linear(192 →  4) → + wide_B → logits_B
 ```
 
-Rationale: the shared trunk + expert pool lets the two tasks share representation, while the per-task softmax gates allow each task to weight experts differently (e.g., Overtime may rely on one expert, Category on another). The wide linear branch provides a memorization shortcut for common feature conjunctions.
+**Hyperparameters (from `WideDeep_MMoE_Training.ipynb` cell 4):**
+
+| Param | Value |
+|---|---|
+| Shared experts | 4 |
+| Task-specific experts per task | 2 |
+| Expert / tower hidden dim | 192 |
+| Dropout | 0.20 |
+| Batch size | 4096 |
+| Optimizer | AdamW, lr=5e-4 |
+| Epochs | up to 100, early-stopped at 46 |
+| Class-imbalance handling | Weighted random sampler (power=0.5) + focal loss with capped class weights (cap=5.0) |
+| Best resampling strategy | `weighted_sampler` (beat SMOTE, undersampling, and unweighted) |
+
+**Reported test metrics** (final comparison cell in the notebook):
+
+| Task | Macro-F1 | Accuracy |
+|---|---|---|
+| Job Category | 0.7336 | 0.8628 |
+| Overtime Risk | 0.6356 | 0.8208 |
+
+The simplified reference implementation in `src/models/mmoe_model.py` preserves the gating and wide+deep structure but defaults to 4 shared experts with hidden size 128 (see `MMOE_CONFIG` in `src/config.py` — you can bump it to match the notebook exactly by setting `expert_hidden=[192, 192]`, `tower_hidden=[192]`, `num_experts=6`, `deep_dropout=0.20`, `batch_size=4096`, `learning_rate=5e-4`).
+
+**Rationale:** the shared trunk + expert pool lets the two tasks share representation, while the per-task softmax gates allow each task to weight experts differently (Overtime Risk depends heavily on OT-adjacent experts; Job Category on salary/agency experts). The wide linear branch provides a memorization shortcut for common feature conjunctions. The task-specific experts in the notebook's layout give each task exclusive capacity on top of the shared pool.
 
 ## Non-obvious design decisions
 

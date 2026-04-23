@@ -87,7 +87,8 @@ Macro-F1 on the held-out test split (222,594 rows), seed 42:
 |---|---|---|---|
 | Random Forest | 0.8559 | 0.6624 | baseline / balanced |
 | LightGBM | 0.8236 | 0.6556 | balanced / SMOTE |
-| Temporal LSTM | 0.7104 | 0.6076 | (class-weighted loss) |
+| Wide & Deep + MMoE | 0.7336 | 0.6356 | weighted sampler (power=0.5) |
+| Temporal LSTM | 0.7104 | 0.6076 | class-weighted loss |
 | Logistic Regression | 0.5014 | 0.5563 | SMOTE / SMOTE |
 
 Small differences (±0.005 macro-F1) are expected across machines because

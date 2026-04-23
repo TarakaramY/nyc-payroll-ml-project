@@ -11,6 +11,7 @@ Five model families are implemented behind a single CLI: **LightGBM**, **Random 
 |---|---|---|
 | Random Forest | **0.856** | **0.662** |
 | LightGBM | 0.824 | 0.656 |
+| Wide & Deep + MMoE | 0.734 | 0.636 |
 | Temporal LSTM | 0.710 | 0.608 |
 | Logistic Regression | 0.501 | 0.556 |
 
@@ -275,8 +276,8 @@ Full derivation in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 | Module | Model | Config |
 |---|---|---|
 | [`models/tree_models.py`](src/models/tree_models.py) | LightGBM / RandomForest / LogisticRegression | 4-step protocol, `ImbPipeline` |
-| [`models/lstm_model.py`](src/models/lstm_model.py) | 2-layer BiLSTM, shared trunk, 2 task heads | seq_len=5, hidden=128, dropout=0.35 |
-| [`models/mmoe_model.py`](src/models/mmoe_model.py) | Wide linear + MMoE w/ 4 experts per task gate | embed=16, experts=4 |
+| [`models/lstm_model.py`](src/models/lstm_model.py) | 2-layer LSTM, shared trunk, 2 task heads | seq_len=5, hidden=128, dropout=0.35 |
+| [`models/mmoe_model.py`](src/models/mmoe_model.py) | Wide linear + MMoE with shared + task-specific experts per gate | 4 shared + 2 task experts, hidden=192, dropout=0.20, weighted sampler |
 
 ---
 

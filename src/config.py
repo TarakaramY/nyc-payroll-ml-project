@@ -13,7 +13,7 @@ Usage:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
 
@@ -230,15 +230,18 @@ LSTM_CONFIG: Dict[str, object] = {
 # ---------------------------------------------------------------------------
 
 MMOE_CONFIG: Dict[str, object] = {
-    "embedding_dim": 16,
-    "num_experts": 4,
-    "expert_hidden": [128, 64],
-    "tower_hidden": [64, 32],
-    "wide_dropout": 0.1,
-    "deep_dropout": 0.3,
-    "batch_size": 2048,
-    "epochs": 50,
-    "learning_rate": 1e-3,
+    # Values below match the WideDeep_MMoE_Training.ipynb CONFIG cell.
+    # The reference implementation in src/models/mmoe_model.py uses a
+    # single shared expert pool of size ``num_experts``; the source
+    # notebook additionally trains 2 task-specific experts per task.
+    "num_experts": 4,           # shared experts; notebook also uses +2 per task
+    "expert_hidden": [192, 192],
+    "tower_hidden": [192],
+    "wide_dropout": 0.20,
+    "deep_dropout": 0.20,
+    "batch_size": 4096,
+    "epochs": 100,              # early-stopped around epoch ~46 in the notebook
+    "learning_rate": 5e-4,
     "weight_decay": 1e-4,
     "gradient_clip": 1.0,
     "task_weight_category": 1.0,

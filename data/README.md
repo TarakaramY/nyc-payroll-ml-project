@@ -15,12 +15,15 @@ configured in [`src/config.py`](../src/config.py).
 
 ## How to obtain them
 
-You have two options:
+### Option A (recommended) — Google Drive
 
-### Option A — you already have the processed CSVs
+All four CSVs above are mirrored in the shared Drive folder:
 
-Copy `train_processed.csv` and `test_processed.csv` into this folder.
-That's all you need to train every model.
+**➡ [Google Drive — nyc-payroll-ml datasets](https://drive.google.com/drive/folders/1cMicmK50-cNBlrwhLFtRJYWlE_-A6ONX?usp=sharing)**
+
+Download whichever files you need and drop them directly into this `data/`
+folder. The "fast path" is to grab `train_processed.csv` and
+`test_processed.csv` — everything else (full processed + raw) is optional.
 
 ### Option B — start from the raw NYC payroll data
 
@@ -29,7 +32,8 @@ That's all you need to train every model.
 2. Apply the LLM-based title categorization (`Category` + `Overtime_Risk`
    columns). The label schema is documented in
    [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md#target-variables).
-3. Save the result as `Updated_Dataset.csv` here.
+3. Save the result as `Updated_Dataset.csv` here (or just download the
+   already-labelled `Updated_Dataset.csv` from the Drive folder above).
 4. From the repo root, run:
 
    ```bash

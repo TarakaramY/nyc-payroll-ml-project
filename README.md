@@ -141,10 +141,14 @@ nyc-payroll-ml info
 
 ## Data setup
 
-The CSVs are **not in the repo** (~900 MB total). See [`data/README.md`](data/README.md) for the options. Short version:
+The CSVs are **not in the repo** (~900 MB total). Download them from the shared Google Drive folder:
 
-- **Fast path:** place `train_processed.csv` and `test_processed.csv` into `data/`.
-- **From raw data:** place `Updated_Dataset.csv` into `data/` and run `python -m src.main preprocess` to regenerate the processed splits.
+**➡ [Google Drive — nyc-payroll-ml datasets](https://drive.google.com/drive/folders/1cMicmK50-cNBlrwhLFtRJYWlE_-A6ONX?usp=sharing)**
+
+Drop the downloaded CSVs into `data/` at the repo root. See [`data/README.md`](data/README.md) for the file-by-file breakdown. Short version:
+
+- **Fast path:** download `train_processed.csv` and `test_processed.csv` into `data/` — enough to train every model.
+- **From raw data:** download `Updated_Dataset.csv` into `data/` and run `python -m src.main preprocess` to regenerate the processed splits locally.
 
 ---
 
